@@ -39,7 +39,7 @@ UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed b
 | Enhancement | On / Off (compare with the original sound) |
 | Auto level | On / Off: evens out loudness between videos (shows how much it's adjusting, e.g. +6 dB) |
 | Skip sponsors & intros | On / Off: skips sponsor segments, self-promotion, subscribe reminders, intros and non-music parts of music videos |
-| Block ads | On / Off: removes video ads and ad tiles (shows how many it has removed) |
+| Block ads | On / Off: removes video ads and ad tiles, and mutes, speeds up and skips any ad that still plays (shows how many) |
 | Playback speed | 0.75×, Normal, 1.25×, 1.5×, 1.75×, 2× — kept for every video until you change it |
 | Sleep timer | Off, 15, 30, 45, 60, 90, 120 min, or End of this video |
 | Help: all buttons | Press OK to show every button on screen; any button closes it |
@@ -56,8 +56,11 @@ that number takes you back to watch it. Videos nobody has marked play normally.
 
 **Block ads:** YouTube's TV app reads everything it gets from YouTube's servers with `JSON.parse`; the
 module removes the ad parts (`adPlacements`, `playerAds`, `adSlots` and ad tiles in the home rows)
-before the app sees them, the same approach TizenTube uses. It works from the first video you open after
-the module starts (ads on the very first home screen may still show). YouTube changes how it sends ads
+before the app sees them, the same approach TizenTube uses. Some ads still get through (for example ads
+stitched into the video stream), so there's a second layer: while YouTube's player shows an ad, the module
+mutes it, plays it as fast as the TV allows, presses YouTube's skip button as soon as it appears and jumps
+to the end of short ads, then puts your sound and speed back ("Ad skipped"). Ad tiles on the very first
+home screen may still show. YouTube changes how it sends ads
 from time to time; if a video won't play, turn Block ads off in the D menu and tell us.
 
 **Help screen:** shows once by itself the first time a new version starts.

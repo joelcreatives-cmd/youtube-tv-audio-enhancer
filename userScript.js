@@ -24,9 +24,9 @@
   if (window.__ytAudioEnhancer) return; // TizenBrew may evaluate the script more than once
   window.__ytAudioEnhancer = true;
 
-  var VERSION = "1.6.0";
+  var VERSION = "1.6.1";
   // Shown in green on the help screen the first time this version starts.
-  var NEWS = "New: ads are blocked (turn it off in the D menu if a video won't play)";
+  var NEWS = "New: ads that still get through are muted, sped up and skipped automatically (Block ads, D menu)";
   var STORE_KEY = "ytAudioEnhancer.v1";
   var BOOST_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -223,6 +223,72 @@
     };
   })();
 
+  // Second layer: some ads still arrive (e.g. ads stitched into the video stream). YouTube's player marks
+  // them by adding "ad-showing" / "ad-interrupting" to .html5-video-player. While that's on: mute the ad,
+  // play it as fast as the TV allows, press YouTube's skip button when it appears and jump to the end of a
+  // short separate ad. When the class goes away, put the sound and the viewer's speed back.
+  var ad = { active: false, started: 0, seekDone: false, usedFade: false, mutedEl: null, video: null, skipped: 0 };
+  var SKIP_BUTTONS = ".ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button, .ytp-ad-skip-button-container";
+  function adShowing() {
+    var p = document.querySelector(".html5-video-player");
+    return !!(p && p.classList && (p.classList.contains("ad-showing") || p.classList.contains("ad-interrupting")));
+  }
+  function playingVideo() {
+    var vids = document.getElementsByTagName("video");
+    for (var i = 0; i < vids.length; i++) if (!vids[i].paused && !vids[i].ended && (vids[i].currentSrc || vids[i].src)) return vids[i];
+    return findVideo();
+  }
+  function fastRate(v) {
+    if (v.playbackRate >= 2) return;
+    var rates = [16, 8, 4, 2];
+    settingRate = true;
+    for (var i = 0; i < rates.length; i++) {
+      try { v.playbackRate = rates[i]; } catch (e) { continue; }
+      if (v.playbackRate === rates[i]) break;
+    }
+    setTimeout(function () { settingRate = false; }, 0);
+  }
+  function startAd(v) {
+    ad.active = true;
+    ad.started = Date.now();
+    ad.seekDone = false;
+    ad.video = v;
+    if (chain && chain.video === v && !sleep.fading) { setParam(chain.fade.gain, 0); ad.usedFade = true; }
+    else if (v && !v.muted) { try { v.muted = true; ad.mutedEl = v; } catch (e) {} }
+  }
+  function endAd() {
+    ad.active = false;
+    ad.skipped++;
+    if (ad.usedFade && chain && !sleep.fading) setParam(chain.fade.gain, 1);
+    ad.usedFade = false;
+    if (ad.mutedEl) { try { ad.mutedEl.muted = false; } catch (e) {} ad.mutedEl = null; }
+    var vids = document.getElementsByTagName("video");
+    for (var i = 0; i < vids.length; i++) applySpeed(vids[i]);
+    toast("\u23ed Ad skipped", "Block ads is on" + DOT + "D menu to change", 1800);
+  }
+  function adTick() {
+    var showing = state.adblock && adShowing();
+    if (showing && !ad.active) startAd(playingVideo());
+    else if (!showing && ad.active) endAd();
+    if (!ad.active) return;
+    var v = playingVideo();
+    if (!v) return;
+    if (v !== ad.video) { // the ad moved to another element: mute and speed that one instead
+      if (ad.mutedEl) { try { ad.mutedEl.muted = false; } catch (e) {} ad.mutedEl = null; }
+      ad.video = v;
+      if (!(chain && chain.video === v) && !v.muted) { try { v.muted = true; ad.mutedEl = v; } catch (e) {} }
+    }
+    fastRate(v);
+    var b = document.querySelector(SKIP_BUTTONS);
+    if (b) { try { b.click(); } catch (e) {} }
+    // A short ad played as its own media: jump to its end. Long durations mean the ad is stitched into
+    // the video itself, so only the speed-up is used there (a jump would skip the real video).
+    if (!ad.seekDone && Date.now() - ad.started > 300 && isFinite(v.duration) && v.duration > 0 && v.duration <= 120) {
+      ad.seekDone = true;
+      try { v.currentTime = Math.max(0, v.duration - 0.1); } catch (e) {}
+    }
+  }
+
   // ---------- auto level ----------
   // Measures the original audio's loudness and slowly turns quiet videos up and loud ones down, so
   // switching videos doesn't mean reaching for the volume. Reacts faster when it gets louder than
@@ -245,7 +311,7 @@
       if (chain !== c) { clearInterval(timer); return; }
       if (!state.enabled || !state.level) { if (lvl.gainDb !== 0) setLevelDb(c, 0); return; }
       var v = c.video;
-      if (v.paused || v.ended || v.readyState < 3 || sleep.fading) return;
+      if (v.paused || v.ended || v.readyState < 3 || sleep.fading || ad.active) return;
       var vol = v.muted ? 0 : v.volume;
       if (vol < 0.02 || !c.meter.getFloatTimeDomainData) return;
       c.meter.getFloatTimeDomainData(buf);
@@ -280,7 +346,7 @@
       var v = c.video;
       var playing = !v.paused && !v.ended && !v.muted && v.volume > 0 && v.currentTime !== lastTime && v.readyState >= 3;
       lastTime = v.currentTime;
-      if (!playing || sleep.fading) return;
+      if (!playing || sleep.fading || ad.active) return; // a muted ad isn't "no sound on this TV"
       if (c.analyser.getFloatTimeDomainData) c.analyser.getFloatTimeDomainData(buf);
       var peak = 0;
       for (var i = 0; i < buf.length; i++) { var a = Math.abs(buf[i]); if (a > peak) peak = a; }
@@ -320,6 +386,7 @@
   var settingRate = false;
   var pendingReapply = false;
   function applySpeed(v) {
+    if (ad.active) return; // the ad skipper owns the speed while an ad plays
     v = v || findVideo();
     if (!v) return;
     if (Math.abs(v.playbackRate - state.speed) < 0.001) return;
@@ -334,7 +401,7 @@
     v.addEventListener("playing", function () { pendingReapply = false; applySpeed(v); });
     v.addEventListener("loadedmetadata", function () { applySpeed(v); });
     v.addEventListener("ratechange", function () {
-      if (settingRate) return;
+      if (settingRate || ad.active) return;
       if (pendingReapply || v.readyState < 1) { applySpeed(v); return; }
       var r = Math.round(v.playbackRate * 100) / 100;
       if (SPEEDS.indexOf(r) >= 0 && r !== state.speed) {
@@ -536,7 +603,7 @@
   }
   function spaced(n) { return String(n).split("").join(" "); }
   function skipTick() {
-    if (!state.skip || !skip.segments.length || menuOpen) return;
+    if (!state.skip || !skip.segments.length || menuOpen || ad.active) return;
     var v = findVideo();
     if (!v || v.paused || !isFinite(v.duration) || currentVideoId() !== skip.videoId) return;
     var t = v.currentTime;
@@ -747,7 +814,7 @@
       label: "Block ads",
       value: function () {
         if (!state.adblock) return "Off";
-        return "On" + (ads.removed ? DOT + ads.removed + " removed" : "");
+        return "On" + (ads.removed ? DOT + ads.removed + " removed" : "") + (ad.skipped ? DOT + ad.skipped + " skipped" : "");
       },
       change: function () {
         state.adblock = !state.adblock; save();
@@ -988,6 +1055,7 @@
     // YouTube TV swaps players without reloading; keep looking for the video element.
     setInterval(scan, 1500);
     setInterval(skipTick, 250);
+    setInterval(adTick, 250);
     setTimeout(function () {
       // First start after an update: show the buttons once, with what's new.
       var seen = String(state.helpSeen || "");
@@ -1013,6 +1081,7 @@
     skip: function () { return skip; },
     helpOpen: helpOpen,
     ads: function () { return ads; },
+    ad: function () { return ad; },
     loadSegments: loadSegments
   };
 })();
