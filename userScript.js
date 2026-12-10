@@ -4,7 +4,7 @@
  * Runs inside YouTube's own TV web app (youtube.com/tv) on Samsung Tizen TVs.
  * Routes the player's audio through Web Audio:
  *   video -> auto level -> boost (gain) -> EQ (low shelf, mud cut, presence, air) -> compressor/limiter -> make-up -> fade -> output
- * Also adds playback speed, jumps in seconds, a sleep timer, sponsor/intro skipping (SponsorBlock) and a help screen.
+ * Also adds ad blocking, playback speed, jumps in seconds, a sleep timer, sponsor/intro skipping (SponsorBlock) and a help screen.
  *
  * Remote control (colour keys; on Samsung smart remotes press the 123 / colour button to show them):
  *   GREEN  = boost up        RED  = boost down
@@ -24,7 +24,9 @@
   if (window.__ytAudioEnhancer) return; // TizenBrew may evaluate the script more than once
   window.__ytAudioEnhancer = true;
 
-  var VERSION = "1.5.0";
+  var VERSION = "1.6.0";
+  // Shown in green on the help screen the first time this version starts.
+  var NEWS = "New: ads are blocked (turn it off in the D menu if a video won't play)";
   var STORE_KEY = "ytAudioEnhancer.v1";
   var BOOST_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -61,7 +63,7 @@
 
   // ---------- settings ----------
   function load() {
-    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1, level: true, skip: true, helpSeen: "" };
+    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1, level: true, skip: true, adblock: true, helpSeen: "" };
     try {
       var saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
       for (var k in saved) if (Object.prototype.hasOwnProperty.call(s, k)) s[k] = saved[k];
@@ -181,6 +183,45 @@
   function resume() {
     if (ctx && ctx.state === "suspended" && ctx.resume) ctx.resume();
   }
+
+  // ---------- ad blocking ----------
+  // YouTube's TV app reads every server response with JSON.parse. Wrap it and remove the ad parts before
+  // the app sees them: video ads (adPlacements / playerAds / adSlots) and ad tiles in the home rows.
+  // Works for every video opened after the module starts.
+  var ads = { removed: 0 };
+  var AD_HINT = /"(adPlacements|playerAds|adSlots|adSlotRenderer|promotedVideoRenderer)"/;
+  var AD_TILES = ["adSlotRenderer", "promotedVideoRenderer"];
+  function isAdTile(x) {
+    if (!x || typeof x !== "object") return false;
+    for (var i = 0; i < AD_TILES.length; i++) if (Object.prototype.hasOwnProperty.call(x, AD_TILES[i])) return true;
+    return false;
+  }
+  function stripAds(o, depth) {
+    if (!o || typeof o !== "object" || depth > 60) return;
+    if (Array.isArray(o)) {
+      for (var i = o.length - 1; i >= 0; i--) {
+        if (isAdTile(o[i])) { o.splice(i, 1); ads.removed++; }
+        else stripAds(o[i], depth + 1);
+      }
+      return;
+    }
+    if (o.adPlacements && o.adPlacements.length) { o.adPlacements = []; ads.removed++; }
+    if (o.playerAds) { o.playerAds = []; ads.removed++; }
+    if (o.adSlots && o.adSlots.length) { o.adSlots = []; ads.removed++; }
+    for (var k in o) {
+      if (Object.prototype.hasOwnProperty.call(o, k) && o[k] && typeof o[k] === "object") stripAds(o[k], depth + 1);
+    }
+  }
+  (function hookParse() {
+    var origParse = JSON.parse;
+    JSON.parse = function (text) {
+      var result = origParse.apply(this, arguments);
+      try {
+        if (state.adblock && typeof text === "string" && result && typeof result === "object" && AD_HINT.test(text)) stripAds(result, 0);
+      } catch (e) {}
+      return result;
+    };
+  })();
 
   // ---------- auto level ----------
   // Measures the original audio's loudness and slowly turns quiet videos up and loud ones down, so
@@ -542,8 +583,7 @@
     clear(helpEl);
     helpEl.appendChild(el("div", "font-size:24px;letter-spacing:.06em;color:#aaa;text-transform:uppercase;margin-bottom:6px",
       "YouTube Audio Enhancer " + VERSION + DOT + "Buttons"));
-    if (news) helpEl.appendChild(el("div", "font-size:22px;color:#7fd38a;margin-bottom:10px",
-      "New: Auto level evens out volume between videos" + DOT + "sponsors and intros are skipped automatically (both in the D menu)"));
+    if (news) helpEl.appendChild(el("div", "font-size:22px;color:#7fd38a;margin-bottom:10px", NEWS));
     for (var i = 0; i < HELP.length; i++) {
       var row = el("div", "display:flex;padding:9px 0;border-top:1px solid rgba(255,255,255,.08)");
       row.appendChild(el("span", "width:300px;flex:none;font-weight:600", HELP[i][0]));
@@ -551,7 +591,7 @@
       helpEl.appendChild(row);
     }
     helpEl.appendChild(el("div", "padding-top:16px;font-size:20px;color:#888",
-      "Auto level, sponsor skipping and the rest are in the D menu" + DOT + "Press any button to close"));
+      "Ad blocking, auto level, sponsor skipping and the rest are in the D menu" + DOT + "Press any button to close"));
     if (helpEl.parentNode !== document.body) document.body.appendChild(helpEl);
     clearTimeout(helpTimer);
     helpTimer = setTimeout(closeHelp, 60000);
@@ -702,6 +742,17 @@
       label: "Skip sponsors & intros",
       value: skipText,
       change: function () { state.skip = !state.skip; save(); loadSegments(currentVideoId()); }
+    },
+    {
+      label: "Block ads",
+      value: function () {
+        if (!state.adblock) return "Off";
+        return "On" + (ads.removed ? DOT + ads.removed + " removed" : "");
+      },
+      change: function () {
+        state.adblock = !state.adblock; save();
+        toast("Ads " + (state.adblock ? "blocked" : "allowed"), "Takes effect from the next video");
+      }
     },
     {
       label: "Playback speed",
@@ -961,6 +1012,7 @@
     level: function () { return lvl; },
     skip: function () { return skip; },
     helpOpen: helpOpen,
+    ads: function () { return ads; },
     loadSegments: loadSegments
   };
 })();

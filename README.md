@@ -1,9 +1,9 @@
 # YouTube TV Audio Enhancer
 
-A [TizenBrew](https://github.com/reisxd/TizenBrew) module that adds volume boost, sound modes, auto
+A [TizenBrew](https://github.com/reisxd/TizenBrew) module that adds ad blocking, volume boost, sound modes, auto
 volume levelling, sponsor/intro skipping, playback speed, jumps in seconds and a sleep timer to YouTube on
 Samsung (Tizen) TVs. It runs YouTube's own TV app (youtube.com/tv) and only adds these controls: your
-account, subscriptions and the normal YouTube player all stay the same. No ad-blocking.
+account, subscriptions and the normal YouTube player all stay the same.
 
 ## Remote controls
 
@@ -39,6 +39,7 @@ UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed b
 | Enhancement | On / Off (compare with the original sound) |
 | Auto level | On / Off: evens out loudness between videos (shows how much it's adjusting, e.g. +6 dB) |
 | Skip sponsors & intros | On / Off: skips sponsor segments, self-promotion, subscribe reminders, intros and non-music parts of music videos |
+| Block ads | On / Off: removes video ads and ad tiles (shows how many it has removed) |
 | Playback speed | 0.75×, Normal, 1.25×, 1.5×, 1.75×, 2× — kept for every video until you change it |
 | Sleep timer | Off, 15, 30, 45, 60, 90, 120 min, or End of this video |
 | Help: all buttons | Press OK to show every button on screen; any button closes it |
@@ -52,6 +53,12 @@ off while Enhancement is off.
 For privacy only the first 4 characters of a hash of the video ID are sent, never the ID itself. Each part
 is skipped once per video: the message shows how far it skipped (e.g. "type 4 5 to go back"), so typing
 that number takes you back to watch it. Videos nobody has marked play normally.
+
+**Block ads:** YouTube's TV app reads everything it gets from YouTube's servers with `JSON.parse`; the
+module removes the ad parts (`adPlacements`, `playerAds`, `adSlots` and ad tiles in the home rows)
+before the app sees them, the same approach TizenTube uses. It works from the first video you open after
+the module starts (ads on the very first home screen may still show). YouTube changes how it sends ads
+from time to time; if a video won't play, turn Block ads off in the D menu and tell us.
 
 **Help screen:** shows once by itself the first time a new version starts.
 
