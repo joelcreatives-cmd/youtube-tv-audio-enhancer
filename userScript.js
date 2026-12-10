@@ -3,15 +3,15 @@
  *
  * Runs inside YouTube's own TV web app (youtube.com/tv) on Samsung Tizen TVs.
  * Routes the player's audio through Web Audio:
- *   video -> boost (gain) -> EQ (low shelf, mud cut, presence, air) -> compressor/limiter -> make-up -> fade -> output
- * Also adds playback speed and a sleep timer.
+ *   video -> auto level -> boost (gain) -> EQ (low shelf, mud cut, presence, air) -> compressor/limiter -> make-up -> fade -> output
+ * Also adds playback speed, jumps in seconds, a sleep timer, sponsor/intro skipping (SponsorBlock) and a help screen.
  *
  * Remote control (colour keys; on Samsung smart remotes press the 123 / colour button to show them):
  *   GREEN  = boost up        RED  = boost down
  *   YELLOW = next sound mode BLUE = open / close the Enhancer menu
  * GUIDE = cycle sleep timer. PRE-CH = enhancement on/off.
  * CH UP/DOWN = playback speed; OK (while sped up and playing) = normal speed. Number keys: type seconds to jump back (3 0 = 30 s); start with 0 to jump forward.
- * In the menu: UP/DOWN pick a setting, LEFT/RIGHT change it, OK = normal speed, BACK / BLUE close it.
+ * In the menu: UP/DOWN pick a setting, LEFT/RIGHT change it, OK = normal speed (or opens Help on the Help row), BACK / BLUE close it.
  *
  * Written in ES5-style JavaScript on purpose: older Tizen browser engines don't support newer syntax.
  */
@@ -24,13 +24,23 @@
   if (window.__ytAudioEnhancer) return; // TizenBrew may evaluate the script more than once
   window.__ytAudioEnhancer = true;
 
-  var VERSION = "1.4.0";
+  var VERSION = "1.5.0";
   var STORE_KEY = "ytAudioEnhancer.v1";
   var BOOST_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
   // Sleep timer choices: minutes, or "end" = after the current video.
   var SLEEP_CHOICES = [0, 15, 30, 45, 60, 90, 120, "end"];
   var FADE_SECONDS = 10;
+
+  // Auto level: evens out loudness between videos. Measured on the original audio (before boost/EQ).
+  var LEVEL_TARGET_DB = -18;  // target short-term RMS level, dBFS
+  var LEVEL_MIN_DB = -6;      // never turn a loud video down by more than this
+  var LEVEL_MAX_DB = 12;      // never turn a quiet video up by more than this
+  var LEVEL_GATE_DB = -55;    // quieter than this counts as silence: hold the current gain
+
+  // SponsorBlock categories skipped, with the words shown on screen.
+  var SKIP_CATS = ["sponsor", "selfpromo", "interaction", "intro", "music_offtopic"];
+  var SKIP_NAMES = { sponsor: "sponsor", selfpromo: "self-promotion", interaction: "subscribe reminder", intro: "intro", music_offtopic: "non-music part" };
 
   // Sound modes. EQ gains in dB; comp = compressor settings (threshold dB, ratio).
   var MODES = [
@@ -51,7 +61,7 @@
 
   // ---------- settings ----------
   function load() {
-    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1 };
+    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1, level: true, skip: true, helpSeen: "" };
     try {
       var saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
       for (var k in saved) if (Object.prototype.hasOwnProperty.call(s, k)) s[k] = saved[k];
@@ -93,6 +103,8 @@
       var c = {
         video: video,
         source: source,
+        level: ctx.createGain(),
+        meter: ctx.createAnalyser(),
         boost: ctx.createGain(),
         low: makeFilter("lowshelf", 120),
         mud: makeFilter("peaking", 350, 1.0),
@@ -107,8 +119,11 @@
       c.comp.attack.value = 0.005;
       c.comp.release.value = 0.2;
       c.analyser.fftSize = 2048;
+      c.meter.fftSize = 2048;
 
-      source.connect(c.boost);
+      source.connect(c.meter); // side tap: measures the original loudness for auto level
+      source.connect(c.level);
+      c.level.connect(c.boost);
       c.boost.connect(c.low);
       c.low.connect(c.mud);
       c.mud.connect(c.presence);
@@ -122,6 +137,7 @@
       chain = c;
       applySettings();
       watchForSilence(c);
+      watchLevel(c);
       video.addEventListener("play", resume);
       resume();
     } catch (e) {
@@ -164,6 +180,50 @@
 
   function resume() {
     if (ctx && ctx.state === "suspended" && ctx.resume) ctx.resume();
+  }
+
+  // ---------- auto level ----------
+  // Measures the original audio's loudness and slowly turns quiet videos up and loud ones down, so
+  // switching videos doesn't mean reaching for the volume. Reacts faster when it gets louder than
+  // when it gets quieter, and adapts quickly for the first seconds of a new video.
+  var lvl = { est: null, fast: 12, gainDb: 0 };
+  function setLevelDb(c, db) {
+    lvl.gainDb = db;
+    var g = Math.pow(10, db / 20);
+    try {
+      if (ctx.state === "running") {
+        c.level.gain.cancelScheduledValues(ctx.currentTime);
+        c.level.gain.setTargetAtTime(g, ctx.currentTime, 0.8);
+      } else c.level.gain.value = g;
+    } catch (e) { c.level.gain.value = g; }
+  }
+  function watchLevel(c) {
+    var buf = new Float32Array(c.meter.fftSize);
+    c.video.addEventListener("loadstart", function () { lvl.est = null; lvl.fast = 12; });
+    var timer = setInterval(function () {
+      if (chain !== c) { clearInterval(timer); return; }
+      if (!state.enabled || !state.level) { if (lvl.gainDb !== 0) setLevelDb(c, 0); return; }
+      var v = c.video;
+      if (v.paused || v.ended || v.readyState < 3 || sleep.fading) return;
+      var vol = v.muted ? 0 : v.volume;
+      if (vol < 0.02 || !c.meter.getFloatTimeDomainData) return;
+      c.meter.getFloatTimeDomainData(buf);
+      var sum = 0;
+      for (var i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      var rms = Math.sqrt(sum / buf.length);
+      if (rms <= 0) return;
+      // The element's own volume is applied before Web Audio; measure the video, not that setting.
+      var db = 20 * Math.log(rms) / Math.LN10 - 20 * Math.log(vol) / Math.LN10;
+      if (db < LEVEL_GATE_DB) return;
+      if (lvl.est === null) lvl.est = db;
+      else {
+        var alpha = lvl.fast > 0 ? 0.25 : (db > lvl.est ? 0.12 : 0.03);
+        lvl.est += alpha * (db - lvl.est);
+      }
+      if (lvl.fast > 0) lvl.fast--;
+      var want = Math.max(LEVEL_MIN_DB, Math.min(LEVEL_MAX_DB, LEVEL_TARGET_DB - lvl.est));
+      if (Math.abs(want - lvl.gainDb) >= 0.25) setLevelDb(c, want);
+    }, 250);
   }
 
   // Some TVs decode video in hardware and don't hand its audio to Web Audio. If that happens the
@@ -209,6 +269,8 @@
     watchSpeed(v);
     watchVideoForSleep(v);
     attach(v);
+    var id = currentVideoId();
+    if (id !== skip.videoId) loadSegments(id);
   }
 
   // ---------- playback speed ----------
@@ -379,6 +441,127 @@
     return false;
   }
 
+  // ---------- skip sponsors / intros (SponsorBlock) ----------
+  // Segments come from the community-run SponsorBlock database (sponsor.ajay.app). For privacy only the
+  // first 4 characters of a SHA-256 hash of the video ID are sent; the matching video is picked here.
+  // Each segment is skipped once per video, so going back into it (to watch it) works.
+  var skip = { videoId: null, segments: [], done: {} };
+  function currentVideoId() {
+    var m = /[?&]v=([A-Za-z0-9_-]{11})/.exec(location.hash + "&" + location.search);
+    return m ? m[1] : null;
+  }
+  function hexOf(buf) {
+    var b = new Uint8Array(buf), h = "";
+    for (var i = 0; i < b.length; i++) h += (b[i] < 16 ? "0" : "") + b[i].toString(16);
+    return h;
+  }
+  function loadSegments(id) {
+    skip.videoId = id;
+    skip.segments = [];
+    skip.done = {};
+    if (!id || !state.skip || !window.fetch) return;
+    var cats = "categories=" + encodeURIComponent(JSON.stringify(SKIP_CATS)) + "&actionType=skip";
+    var urlP;
+    if (window.crypto && crypto.subtle && window.TextEncoder) {
+      urlP = crypto.subtle.digest("SHA-256", new TextEncoder().encode(id)).then(function (d) {
+        return "https://sponsor.ajay.app/api/skipSegments/" + hexOf(d).slice(0, 4) + "?" + cats;
+      });
+    } else {
+      urlP = Promise.resolve("https://sponsor.ajay.app/api/skipSegments?videoID=" + id + "&" + cats);
+    }
+    urlP.then(function (url) { return fetch(url); })
+      .then(function (r) { return r.status === 200 ? r.json() : []; })
+      .then(function (data) {
+        if (skip.videoId !== id) return; // moved on to another video meanwhile
+        var list = Array.isArray(data) ? data : [];
+        var segs = [];
+        for (var i = 0; i < list.length; i++) {
+          var item = list[i];
+          var arr = item && item.videoID ? (item.videoID === id ? item.segments : null) : (item && item.segment ? [item] : null);
+          if (!arr) continue;
+          for (var j = 0; j < arr.length; j++) {
+            var sg = arr[j];
+            if (!sg || !sg.segment || (sg.actionType && sg.actionType !== "skip")) continue;
+            if (SKIP_CATS.indexOf(sg.category) < 0) continue;
+            var a = +sg.segment[0], b = +sg.segment[1];
+            if (!(b - a >= 1)) continue;
+            segs.push({ start: a, end: b, cat: sg.category, id: sg.UUID || (a + "-" + b) });
+          }
+        }
+        segs.sort(function (x, y) { return x.start - y.start; });
+        skip.segments = segs;
+        if (menuOpen) renderMenu();
+      })["catch"](function (e) { log("SponsorBlock: " + e); });
+  }
+  function spaced(n) { return String(n).split("").join(" "); }
+  function skipTick() {
+    if (!state.skip || !skip.segments.length || menuOpen) return;
+    var v = findVideo();
+    if (!v || v.paused || !isFinite(v.duration) || currentVideoId() !== skip.videoId) return;
+    var t = v.currentTime;
+    for (var i = 0; i < skip.segments.length; i++) {
+      var sg = skip.segments[i];
+      if (skip.done[sg.id] || t < sg.start || t >= sg.end - 0.5) continue;
+      skip.done[sg.id] = true;
+      var target = Math.min(sg.end, v.duration - 0.5);
+      try { v.currentTime = target; } catch (e) {}
+      var back = Math.ceil(target - sg.start);
+      toast("\u23ed Skipped " + SKIP_NAMES[sg.cat] + " (" + back + " s)", "To watch it, type " + spaced(back) + " to go back", 3500);
+      return;
+    }
+  }
+  function skipText() {
+    if (!state.skip) return "Off";
+    var n = skip.segments.length;
+    return "On" + (n ? DOT + n + " in this video" : "");
+  }
+
+  // ---------- help screen ----------
+  var helpEl = null;
+  var helpTimer = null;
+  var HELP = [
+    ["B / A", "Volume boost up / down"],
+    ["C", "Next sound mode"],
+    ["D", "Enhancer menu (hold 3 s: try again if not supported)"],
+    ["CH \u25b2 / \u25bc", "Speed faster / slower"],
+    ["OK", "Back to normal speed (while sped up)"],
+    ["1 2 3 \u2026", "Jump back that many seconds (3 0 = 30 s)"],
+    ["0, then 1 2 3 \u2026", "Jump forward (0 3 0 = 30 s)"],
+    ["GUIDE", "Sleep timer"],
+    ["PRE-CH", "Enhancement on / off"]
+  ];
+  function showHelp(news) {
+    if (!document.body) return;
+    closeMenu();
+    if (toastEl) toastEl.style.opacity = "0";
+    if (!helpEl) helpEl = el("div",
+      "position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);-webkit-transform:translate(-50%,-50%);" +
+      "width:1180px;padding:36px 48px 28px;border-radius:28px;background:rgba(18,18,18,0.96);" +
+      "box-shadow:0 20px 60px rgba(0,0,0,.6);color:#fff;font:400 26px/1.35 Roboto,Arial,sans-serif;" +
+      "z-index:2147483647;text-align:left");
+    clear(helpEl);
+    helpEl.appendChild(el("div", "font-size:24px;letter-spacing:.06em;color:#aaa;text-transform:uppercase;margin-bottom:6px",
+      "YouTube Audio Enhancer " + VERSION + DOT + "Buttons"));
+    if (news) helpEl.appendChild(el("div", "font-size:22px;color:#7fd38a;margin-bottom:10px",
+      "New: Auto level evens out volume between videos" + DOT + "sponsors and intros are skipped automatically (both in the D menu)"));
+    for (var i = 0; i < HELP.length; i++) {
+      var row = el("div", "display:flex;padding:9px 0;border-top:1px solid rgba(255,255,255,.08)");
+      row.appendChild(el("span", "width:300px;flex:none;font-weight:600", HELP[i][0]));
+      row.appendChild(el("span", "color:#ddd", HELP[i][1]));
+      helpEl.appendChild(row);
+    }
+    helpEl.appendChild(el("div", "padding-top:16px;font-size:20px;color:#888",
+      "Auto level, sponsor skipping and the rest are in the D menu" + DOT + "Press any button to close"));
+    if (helpEl.parentNode !== document.body) document.body.appendChild(helpEl);
+    clearTimeout(helpTimer);
+    helpTimer = setTimeout(closeHelp, 60000);
+  }
+  function helpOpen() { return !!(helpEl && helpEl.parentNode); }
+  function closeHelp() {
+    clearTimeout(helpTimer);
+    if (helpEl && helpEl.parentNode) helpEl.parentNode.removeChild(helpEl);
+  }
+
   // ---------- DOM helper ----------
   // YouTube's TV app enforces Trusted Types, which blocks innerHTML with plain strings. Every on-screen
   // element is therefore built with createElement + textContent, never innerHTML.
@@ -472,7 +655,7 @@
     else parts.push("\uD83D\uDD0A " + modeById(state.mode).name + DOT + Math.round(BOOST_STEPS[state.boostIndex] * 100) + "%");
     if (state.speed !== 1) parts.push(state.speed + "\u00d7");
     if (sleep.choice !== 0) parts.push("\uD83C\uDF19 " + (sleep.choice === "end" ? "end of video" : sleepText().split(DOT)[1]));
-    toast(parts.join(DOT), "A/B boost" + DOT + "C mode" + DOT + "D menu" + DOT + "CH speed" + DOT + "numbers jump back (s)", ms);
+    toast(parts.join(DOT), "A/B boost" + DOT + "C mode" + DOT + "D menu & help" + DOT + "CH speed" + DOT + "numbers jump back (s)", ms);
   }
 
   // ---------- menu ----------
@@ -506,6 +689,21 @@
       change: function () { state.enabled = !state.enabled; save(); applySettings(); }
     },
     {
+      label: "Auto level",
+      value: function () {
+        if (state.unsupported) return "Not supported";
+        if (!state.level) return "Off";
+        if (!state.enabled) return "On (needs Enhancement)";
+        return "On" + DOT + (lvl.gainDb >= 0 ? "+" : "") + Math.round(lvl.gainDb) + " dB";
+      },
+      change: function () { state.level = !state.level; save(); }
+    },
+    {
+      label: "Skip sponsors & intros",
+      value: skipText,
+      change: function () { state.skip = !state.skip; save(); loadSegments(currentVideoId()); }
+    },
+    {
       label: "Playback speed",
       value: speedText,
       change: function (d) { stepSpeed(d); }
@@ -519,11 +717,23 @@
         i = (i + d + SLEEP_CHOICES.length) % SLEEP_CHOICES.length;
         setSleep(SLEEP_CHOICES[i]);
       }
+    },
+    {
+      label: "Help: all buttons",
+      value: function () { return "Press OK"; },
+      change: function () { menuRow = 0; showHelp(); }
     }
   ];
 
-  var SPEED_ROW = 3; // index of "Playback speed" in MENU
-  var SLEEP_ROW = 4; // index of "Sleep timer" in MENU
+  function rowOf(label) {
+    for (var i = 0; i < MENU.length; i++) if (MENU[i].label === label) return i;
+    throw new Error("menu row missing: " + label);
+  }
+  var ENH_ROW = rowOf("Enhancement");
+  var AUDIO_ROWS = rowOf("Auto level") + 1; // boost, mode, enhancement, auto level need the audio chain
+  var SPEED_ROW = rowOf("Playback speed");
+  var SLEEP_ROW = rowOf("Sleep timer");
+  var HELP_ROW = rowOf("Help: all buttons");
 
   function buildMenu() {
     menuEl = el("div",
@@ -597,6 +807,13 @@
       toast("\uD83C\uDF19 Sleep timer cancelled");
     }
 
+    // Help screen: any button closes it (and does nothing else).
+    if (helpOpen()) {
+      consume(e);
+      if (!e.repeat) closeHelp();
+      return;
+    }
+
     // Number keys: type seconds to jump back / forward (only while a video is open).
     if (code >= 48 && code <= 57 && videoOpen()) {
       consume(e);
@@ -612,17 +829,19 @@
         consume(e);
         if (code === KEY.UP) menuRow = (menuRow - 1 + MENU.length) % MENU.length;
         else if (code === KEY.DOWN) menuRow = (menuRow + 1) % MENU.length;
-        else if (code === KEY.LEFT) { if (!(state.unsupported && menuRow < 3)) MENU[menuRow].change(-1); }
-        else if (code === KEY.RIGHT) { if (!(state.unsupported && menuRow < 3)) MENU[menuRow].change(1); }
+        else if (code === KEY.LEFT) { if (!(state.unsupported && menuRow < AUDIO_ROWS)) MENU[menuRow].change(-1); }
+        else if (code === KEY.RIGHT) { if (!(state.unsupported && menuRow < AUDIO_ROWS)) MENU[menuRow].change(1); }
         else if (code === KEY.GREEN) MENU[0].change(1);
         else if (code === KEY.RED) MENU[0].change(-1);
         else if (code === KEY.YELLOW) MENU[1].change(1);
         else if (code === KEY.CH_UP || code === KEY.CH_DOWN) { stepSpeed(code === KEY.CH_UP ? 1 : -1); menuRow = SPEED_ROW; }
         else if (code === KEY.GUIDE) { if (!e.repeat) { MENU[SLEEP_ROW].change(1); menuRow = SLEEP_ROW; } }
-        else if (code === KEY.PRE_CH) { if (!e.repeat && !state.unsupported) { MENU[2].change(1); menuRow = 2; } }
+        else if (code === KEY.PRE_CH) { if (!e.repeat && !state.unsupported) { MENU[ENH_ROW].change(1); menuRow = ENH_ROW; } }
         else if (code === KEY.ENTER) {
-          // OK puts playback speed back to Normal; the menu stays open.
-          if (!e.repeat) { state.speed = 1; save(); applySpeed(); menuRow = SPEED_ROW; }
+          if (e.repeat) return;
+          // OK on the Help row opens Help; anywhere else it puts playback speed back to Normal (menu stays open).
+          if (menuRow === HELP_ROW) { menuRow = 0; showHelp(); return; } // menu reopens at the top
+          state.speed = 1; save(); applySpeed(); menuRow = SPEED_ROW;
         }
         else if (!e.repeat) { closeMenu(); return; } // BACK / ESC / BLUE
         renderMenu();
@@ -640,7 +859,7 @@
     }
     if (code === KEY.PRE_CH) {
       consume(e);
-      if (!e.repeat && !state.unsupported) MENU[2].change(1);
+      if (!e.repeat && !state.unsupported) MENU[ENH_ROW].change(1);
       showStatus();
       return;
     }
@@ -717,7 +936,15 @@
     scan();
     // YouTube TV swaps players without reloading; keep looking for the video element.
     setInterval(scan, 1500);
-    setTimeout(function () { showStatus(4000); }, 2500);
+    setInterval(skipTick, 250);
+    setTimeout(function () {
+      // First start after an update: show the buttons once, with what's new.
+      var seen = String(state.helpSeen || "");
+      if (seen !== VERSION) {
+        state.helpSeen = VERSION; save();
+        showHelp(true);
+      } else showStatus(4000);
+    }, 2500);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
   else start();
@@ -730,6 +957,10 @@
     context: function () { return ctx; },
     sleep: function () { return sleep; },
     setSleepSeconds: setSleepSeconds,
-    menuOpen: function () { return menuOpen; }
+    menuOpen: function () { return menuOpen; },
+    level: function () { return lvl; },
+    skip: function () { return skip; },
+    helpOpen: helpOpen,
+    loadSegments: loadSegments
   };
 })();

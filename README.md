@@ -1,9 +1,9 @@
 # YouTube TV Audio Enhancer
 
-A [TizenBrew](https://github.com/reisxd/TizenBrew) module that adds volume boost, sound modes,
-playback speed, jumps in seconds and a sleep timer to YouTube on Samsung (Tizen) TVs. It runs YouTube's own
-TV app (youtube.com/tv) and only adds these controls: your account, subscriptions and the normal YouTube
-player all stay the same. No ad-blocking or other changes.
+A [TizenBrew](https://github.com/reisxd/TizenBrew) module that adds volume boost, sound modes, auto
+volume levelling, sponsor/intro skipping, playback speed, jumps in seconds and a sleep timer to YouTube on
+Samsung (Tizen) TVs. It runs YouTube's own TV app (youtube.com/tv) and only adds these controls: your
+account, subscriptions and the normal YouTube player all stay the same. No ad-blocking.
 
 ## Remote controls
 
@@ -16,7 +16,7 @@ remotes that have them (A red, B green, C yellow, D blue); on smart remotes with
 | **B** (green) | Boost up (100 → 125 → 150 → 200 → 250 → 300 → 400%) |
 | **A** (red) | Boost down |
 | **C** (yellow) | Next sound mode |
-| **D** (blue) | Open / close the **Enhancer menu** |
+| **D** (blue) | Open / close the **Enhancer menu** (its last row, **Help**, shows all the buttons on screen) |
 | **CH ▲ / CH ▼** | Playback speed faster / slower (0.75× to 2×) |
 | **OK** (while sped up and playing) | Back to Normal speed — that press only; the next OK works in YouTube as usual |
 | **Numbers** | Type seconds to jump back: **1** = 1 s, **3 0** = 30 s, **1 2 0** = 2 min. Jumps 1.5 s after the last digit |
@@ -28,7 +28,8 @@ remotes that have them (A red, B green, C yellow, D blue); on smart remotes with
 Number keys only jump while a video is open, so typing numbers elsewhere in YouTube isn't affected.
 
 ### Enhancer menu (D)
-UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed back to Normal.
+UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed back to Normal
+(on the Help row it opens the help screen instead).
 **RETURN/BACK** (or D again) closes the menu. All the buttons above also work while it's open. It closes by itself after 20 s.
 
 | Setting | Choices |
@@ -36,8 +37,23 @@ UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed b
 | Volume boost | 100–400% |
 | Sound mode | the six modes below |
 | Enhancement | On / Off (compare with the original sound) |
+| Auto level | On / Off: evens out loudness between videos (shows how much it's adjusting, e.g. +6 dB) |
+| Skip sponsors & intros | On / Off: skips sponsor segments, self-promotion, subscribe reminders, intros and non-music parts of music videos |
 | Playback speed | 0.75×, Normal, 1.25×, 1.5×, 1.75×, 2× — kept for every video until you change it |
 | Sleep timer | Off, 15, 30, 45, 60, 90, 120 min, or End of this video |
+| Help: all buttons | Press OK to show every button on screen; any button closes it |
+
+**Auto level:** measures how loud each video is and slowly turns quiet ones up (up to +12 dB) and loud
+ones down (up to −6 dB), so you don't have to reach for the volume when the next video starts. It works
+before your volume boost and sound mode, so those still apply on top. It's part of the enhancement, so it's
+off while Enhancement is off.
+
+**Skipping:** segments come from [SponsorBlock](https://sponsor.ajay.app), a free community database.
+For privacy only the first 4 characters of a hash of the video ID are sent, never the ID itself. Each part
+is skipped once per video: the message shows how far it skipped (e.g. "type 4 5 to go back"), so typing
+that number takes you back to watch it. Videos nobody has marked play normally.
+
+**Help screen:** shows once by itself the first time a new version starts.
 
 **Sleep timer:** a minute before the end a message warns you. Then the sound fades out over 10 seconds,
 the video pauses and the screen goes dark. Press any button during the fade to cancel, or any button
@@ -83,11 +99,12 @@ reloads the module.
 
 ## How it works
 `userScript.js` is injected into YouTube's TV page by TizenBrew. It sends the `<video>` element's
-audio through Web Audio: boost gain → low shelf (120 Hz) → mud cut (350 Hz) → presence (2.8 kHz) →
+audio through Web Audio: auto level → boost gain → low shelf (120 Hz) → mud cut (350 Hz) → presence (2.8 kHz) →
 air (9 kHz) → compressor/limiter → make-up gain → output.
 
 ## Status
-Tested in desktop Chrome with a test page (remote keys, settings saved, silence fallback).
+Tested in desktop Chrome with a test page (remote keys, settings saved, silence fallback, auto level,
+sponsor skipping against the live SponsorBlock API) and on YouTube's real TV page (menu and help screen).
 Working on a Samsung QA50QEF1 (2025) with TizenBrew 2.0.5 (remote BN59-01483C).
 
 Keep Developer Mode on with Host PC IP `127.0.0.1`: TizenBrew needs it every time it runs.
