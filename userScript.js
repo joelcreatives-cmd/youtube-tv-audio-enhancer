@@ -24,7 +24,7 @@
   if (window.__ytAudioEnhancer) return; // TizenBrew may evaluate the script more than once
   window.__ytAudioEnhancer = true;
 
-  var VERSION = "1.6.1";
+  var VERSION = "1.6.2";
   // Shown in green on the help screen the first time this version starts.
   var NEWS = "New: ads that still get through are muted, sped up and skipped automatically (Block ads, D menu)";
   var STORE_KEY = "ytAudioEnhancer.v1";

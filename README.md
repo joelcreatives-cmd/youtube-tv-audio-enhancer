@@ -102,10 +102,14 @@ watches for this: if a video plays for 8 seconds with no audio getting through, 
 for 3 seconds to try again.
 
 ## Releasing an update
-jsDelivr caches files for up to 12 hours and doesn't reliably clear the script's cache. So each release
-copies `userScript.js` to a new file, `dist/userScript-<version>.js`, and points `main` in `package.json`
-at it. A file name jsDelivr has never seen can't be stale. Restart the TV afterwards so TizenBrew
-reloads the module.
+TizenBrew loads `package.json` and its `main` file through jsDelivr, which caches GitHub files for up to 12
+hours and often refuses to clear them early. So `main` is `loader.js`, a small file that never changes. On
+each start the loader fetches the current `userScript.js` straight from GitHub (cached for 5 minutes there)
+and runs it. If GitHub can't be reached it uses the last copy that worked (saved on the TV), then the copy
+bundled with the release (`dist/userScript-<version>.js`).
+
+To release: change `userScript.js` (and `VERSION` in it), push to `main`, wait about 5 minutes, then restart
+the TV. The help screen's top line shows the version that's running.
 
 ## How it works
 `userScript.js` is injected into YouTube's TV page by TizenBrew. It sends the `<video>` element's
