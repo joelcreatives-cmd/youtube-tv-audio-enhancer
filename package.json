@@ -1,7 +1,7 @@
 {
   "name": "youtube-tv-audio-enhancer",
   "appName": "YouTube Audio Enhancer",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "description": "YouTube with volume boost, sound modes, ad blocking, sponsor skipping and more. Press D for the menu.",
   "packageType": "mods",
   "websiteURL": "https://youtube.com/tv?additionalDataUrl=http%3A%2F%2Flocalhost%3A8085%2Fdial%2Fapps%2FYouTube",

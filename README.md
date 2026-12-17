@@ -39,6 +39,7 @@ UP/DOWN choose a setting, LEFT/RIGHT change it. **OK** puts the playback speed b
 | Enhancement | On / Off (compare with the original sound) |
 | Auto level | On / Off: evens out loudness between videos (shows how much it's adjusting, e.g. +6 dB) |
 | Skip sponsors & intros | On / Off: skips sponsor segments, self-promotion, subscribe reminders, intros and non-music parts of music videos |
+| Sharper thumbnails | On / Off: shows 1280×720 thumbnails instead of YouTube's 320×180 ones (shows how many) |
 | Block ads | On / Off: removes video ads and ad tiles, and mutes, speeds up and skips any ad that still plays (shows how many) |
 | Playback speed | 0.75×, Normal, 1.25×, 1.5×, 1.75×, 2× — kept for every video until you change it |
 | Sleep timer | Off, 15, 30, 45, 60, 90, 120 min, or End of this video |
@@ -62,6 +63,11 @@ mutes it, plays it as fast as the TV allows, presses YouTube's skip button as so
 to the end of short ads, then puts your sound and speed back ("Ad skipped"). Ad tiles on the very first
 home screen may still show. YouTube changes how it sends ads
 from time to time; if a video won't play, turn Block ads off in the D menu and tell us.
+
+**Sharper thumbnails:** YouTube's TV app asks for 320×180 thumbnails, which look pixelated on a big
+screen. Most videos also have a 1280×720 version; the module loads it in the background and swaps it in
+only if it exists, so a tile never ends up blank. Moving previews on the home screen stay as YouTube sends
+them (their quality is chosen inside YouTube's player).
 
 **Help screen:** shows once by itself the first time a new version starts.
 

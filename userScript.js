@@ -24,9 +24,9 @@
   if (window.__ytAudioEnhancer) return; // TizenBrew may evaluate the script more than once
   window.__ytAudioEnhancer = true;
 
-  var VERSION = "1.6.2";
+  var VERSION = "1.7.0";
   // Shown in green on the help screen the first time this version starts.
-  var NEWS = "New: ads that still get through are muted, sped up and skipped automatically (Block ads, D menu)";
+  var NEWS = "New: sharper thumbnails on the home screen (Sharper thumbnails, D menu)";
   var STORE_KEY = "ytAudioEnhancer.v1";
   var BOOST_STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4];
   var SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -63,7 +63,7 @@
 
   // ---------- settings ----------
   function load() {
-    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1, level: true, skip: true, adblock: true, helpSeen: "" };
+    var s = { boostIndex: 2, mode: "voice", enabled: true, unsupported: false, speed: 1, level: true, skip: true, adblock: true, sharpThumbs: true, helpSeen: "" };
     try {
       var saved = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
       for (var k in saved) if (Object.prototype.hasOwnProperty.call(s, k)) s[k] = saved[k];
@@ -287,6 +287,68 @@
       ad.seekDone = true;
       try { v.currentTime = Math.max(0, v.duration - 0.1); } catch (e) {}
     }
+  }
+
+  // ---------- sharper thumbnails ----------
+  // YouTube's TV app asks for 320x180 thumbnails, which look pixelated when a tile fills a big screen.
+  // Most videos also have a 1280x720 version (hq720). Load it in the background first and swap it in only
+  // if it really exists (a missing one comes back as a tiny grey placeholder), so no tile ever breaks.
+  var thumbs = { upgraded: 0, cache: {} };
+  var THUMB_RE = /^(https?:\/\/i\d?\.ytimg\.com\/vi(?:_webp)?\/[A-Za-z0-9_-]{11}\/)(?:hq|mq|sd)?default(_custom_\d+)?\.(jpg|webp)/;
+  function bigThumb(url) {
+    var m = THUMB_RE.exec(url || "");
+    return m ? m[1] + "hq720" + (m[2] || "") + "." + m[3] : null;
+  }
+  function probeThumb(url, done) {
+    var c = thumbs.cache[url];
+    if (c === true || c === false) { done(c); return; }
+    if (c) { c.push(done); return; } // already loading
+    thumbs.cache[url] = [done];
+    var img = new Image();
+    function finish(ok) {
+      var waiting = thumbs.cache[url];
+      thumbs.cache[url] = ok;
+      for (var i = 0; i < waiting.length; i++) { try { waiting[i](ok); } catch (e) {} }
+    }
+    img.onload = function () { finish(img.naturalWidth >= 640); };
+    img.onerror = function () { finish(false); };
+    img.src = url;
+  }
+  function upgradeImg(img) {
+    var src = img.getAttribute("src") || "";
+    if (img.__ytaeThumb === src) return;
+    img.__ytaeThumb = src;
+    var big = bigThumb(src);
+    if (!big) return;
+    probeThumb(big, function (ok) {
+      if (!ok || img.getAttribute("src") !== src) return; // the tile was reused for another video meanwhile
+      img.__ytaeThumb = big;
+      img.setAttribute("src", big);
+      if (img.getAttribute("srcset")) img.removeAttribute("srcset");
+      thumbs.upgraded++;
+    });
+  }
+  function upgradeBg(elx) {
+    var bg = elx.style.backgroundImage || "";
+    if (elx.__ytaeThumb === bg) return;
+    elx.__ytaeThumb = bg;
+    var m = /url\(["']?([^"')]+)["']?\)/.exec(bg);
+    var big = m && bigThumb(m[1]);
+    if (!big) return;
+    probeThumb(big, function (ok) {
+      if (!ok || elx.style.backgroundImage !== bg) return;
+      var nb = 'url("' + big + '")';
+      elx.style.backgroundImage = nb;
+      elx.__ytaeThumb = elx.style.backgroundImage;
+      thumbs.upgraded++;
+    });
+  }
+  function thumbTick() {
+    if (!state.sharpThumbs || !document.body) return;
+    var imgs = document.getElementsByTagName("img");
+    for (var i = 0; i < imgs.length; i++) upgradeImg(imgs[i]);
+    var bgs = document.querySelectorAll('[style*="ytimg.com/vi"]');
+    for (var j = 0; j < bgs.length; j++) upgradeBg(bgs[j]);
   }
 
   // ---------- auto level ----------
@@ -811,6 +873,11 @@
       change: function () { state.skip = !state.skip; save(); loadSegments(currentVideoId()); }
     },
     {
+      label: "Sharper thumbnails",
+      value: function () { return state.sharpThumbs ? "On" + (thumbs.upgraded ? DOT + thumbs.upgraded + " sharpened" : "") : "Off"; },
+      change: function () { state.sharpThumbs = !state.sharpThumbs; save(); }
+    },
+    {
       label: "Block ads",
       value: function () {
         if (!state.adblock) return "Off";
@@ -1056,6 +1123,7 @@
     setInterval(scan, 1500);
     setInterval(skipTick, 250);
     setInterval(adTick, 250);
+    setInterval(thumbTick, 1000);
     setTimeout(function () {
       // First start after an update: show the buttons once, with what's new.
       var seen = String(state.helpSeen || "");
@@ -1082,6 +1150,7 @@
     helpOpen: helpOpen,
     ads: function () { return ads; },
     ad: function () { return ad; },
+    thumbs: function () { return thumbs; },
     loadSegments: loadSegments
   };
 })();
